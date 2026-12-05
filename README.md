@@ -155,6 +155,7 @@ Every hook is passed the `$plugin_slug` and `$post_type_name` of the instance it
 | `bh_wp_private_uploads_can_upload` | filter | `$can_upload`, `$plugin_slug`, `$post_type_name`, `$tmp_file`, `$filename` |
 | `bh_wp_private_uploads_allow` | filter | `$should_serve_file`, `$plugin_slug`, `$post_type_name`, `$file` |
 | `bh_wp_private_uploads_cache_control_max_age` | filter | `$max_age_seconds`, `$plugin_slug`, `$post_type_name`, `$file` |
+| `bh_wp_private_uploads_redirect_to_login` | filter | `$redirect_to_login`, `$plugin_slug`, `$post_type_name`, `$file` |
 | `bh_wp_private_uploads_response_headers` | filter | `$headers`, `$plugin_slug`, `$post_type_name`, `$file` |
 | `bh_wp_private_uploads_url_is_public_warning` | filter | `$content`, `$plugin_slug`, `$post_type_name`, `$url` |
 | `bh_wp_private_uploads_rest_upload` | action | `$plugin_slug`, `$post_type_name`, `$file`, `$request` |
