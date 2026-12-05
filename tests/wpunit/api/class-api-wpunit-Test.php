@@ -771,7 +771,10 @@ class API_WPUnit_Test extends WPUnit_Testcase {
 		remove_filter( 'upload_dir', $relocate );
 
 		$this->assertNotNull( $result );
-		$this->assertStringStartsWith( "{$relocated_baseurl}/{$subdir}/", (string) $requested_url );
+		// The directory's own URL is requested first, and reported when nothing was readable.
+		$this->assertStringStartsWith( "{$relocated_baseurl}/{$subdir}/", $result->url );
+		// The last request is for the directory's name in another case.
+		$this->assertStringStartsWith( "{$relocated_baseurl}/" . strtoupper( $subdir ) . '/', (string) $requested_url );
 
 		unlink( "{$relocated_basedir}/{$subdir}/sample.pdf" );
 		rmdir( "{$relocated_basedir}/{$subdir}" );
@@ -992,6 +995,67 @@ class API_WPUnit_Test extends WPUnit_Testcase {
 		rmdir( "{$dir}/2026" );
 		unlink( "{$dir}/index.php" );
 		rmdir( $dir );
+	}
+
+	/**
+	 * On a case-insensitive filesystem the webserver finds the file under `/SUBDIR/` too, so a rule which
+	 * only matches `/subdir/` leaves it public. The check requests both, and reports the readable one.
+	 *
+	 * @covers ::check_and_update_is_url_private
+	 * @covers ::get_urls_to_probe
+	 * @covers ::probe_is_url_private
+	 */
+	public function test_is_url_private_check_also_probes_the_directory_in_another_case(): void {
+
+		$subdir = uniqid( 'probecase' );
+
+		$settings = $this->makeEmpty(
+			Private_Uploads_Settings_Interface::class,
+			array(
+				'get_post_type_name'            => 'probe_case_test',
+				'get_plugin_slug'               => 'probe-case-test',
+				'get_uploads_subdirectory_name' => $subdir,
+			)
+		);
+
+		$api = new API( $settings, $this->logger );
+
+		$api->create_directory();
+
+		$upload = wp_upload_dir();
+		$dir    = $upload['basedir'] . '/' . $subdir;
+
+		file_put_contents( "{$dir}/sample.pdf", '%PDF-1.4' );
+
+		$upper_subdir = strtoupper( $subdir );
+
+		// The directory as it is named is protected; under another spelling the webserver serves the file.
+		$requested_urls = array();
+		$respond        = function ( $preempt, array $args, string $url ) use ( &$requested_urls, $upper_subdir ) {
+			$requested_urls[] = $url;
+			return array(
+				'body'     => '',
+				'response' => array( 'code' => str_contains( $url, "/{$upper_subdir}/" ) ? 200 : 403 ),
+			);
+		};
+		add_filter( 'pre_http_request', $respond, 10, 3 );
+
+		$result = $api->check_and_update_is_url_private();
+
+		remove_filter( 'pre_http_request', $respond, 10 );
+
+		unlink( "{$dir}/sample.pdf" );
+		unlink( "{$dir}/index.php" );
+		rmdir( $dir );
+
+		$this->assertCount( 2, $requested_urls );
+		$this->assertStringEndsWith( "/{$subdir}/sample.pdf", $requested_urls[0] );
+		$this->assertStringEndsWith( "/{$upper_subdir}/sample.pdf", $requested_urls[1] );
+
+		$this->assertNotNull( $result );
+		$this->assertFalse( $result->is_private );
+		$this->assertSame( 200, $result->http_response_code );
+		$this->assertStringEndsWith( "/{$upper_subdir}/sample.pdf", $result->url );
 	}
 
 	/**
