@@ -77,6 +77,35 @@ class Serve_Private_File_WPUnit_Test extends WPUnit_Testcase {
 	}
 
 	/**
+	 * A consumer whose files are fetched by programs can have a refused, logged-out request answered with
+	 * a 403 in place of the login redirect.
+	 *
+	 * @covers ::get_response_for_request
+	 * @covers ::should_redirect_to_login
+	 */
+	public function test_logged_out_user_is_forbidden_when_the_redirect_is_filtered_off(): void {
+
+		list( $sut, $file ) = $this->make_sut_with_file();
+
+		wp_set_current_user( 0 );
+
+		$filter_args       = array();
+		$no_login_redirect = function ( bool $redirect_to_login, string $plugin_slug, string $post_type_name, string $file ) use ( &$filter_args ): bool {
+			$filter_args = func_get_args();
+			return false;
+		};
+		add_filter( 'bh_wp_private_uploads_redirect_to_login', $no_login_redirect, 10, 4 );
+
+		$response = $this->get_response( $sut, $file );
+
+		remove_filter( 'bh_wp_private_uploads_redirect_to_login', $no_login_redirect, 10 );
+
+		$this->assertSame( 403, $response->status_code );
+		$this->assertFalse( $response->redirect_to_login );
+		$this->assertSame( array( true, 'serve-test-plugin', 'serve_test', $file ), $filter_args );
+	}
+
+	/**
 	 * @covers ::get_response_for_request
 	 */
 	public function test_logged_in_non_admin_is_forbidden(): void {

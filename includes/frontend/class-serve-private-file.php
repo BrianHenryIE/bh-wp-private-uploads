@@ -178,7 +178,7 @@ class Serve_Private_File {
 
 		if ( ! $should_serve_file ) {
 			// If they are not logged in, redirect to the login screen; otherwise a plain 403.
-			if ( ! is_user_logged_in() ) {
+			if ( ! is_user_logged_in() && $this->should_redirect_to_login( $file ) ) {
 				return new Private_File_Response( status_code: 302, redirect_to_login: true );
 			}
 			// TODO: debug log the user.
@@ -289,6 +289,33 @@ class Serve_Private_File {
 			status_code: 200,
 			headers: $this->filter_response_headers( $headers, $file ),
 			file_to_stream: $path,
+		);
+	}
+
+	/**
+	 * Whether a refused, logged-out request is sent to log in, rather than answered with a 403.
+	 *
+	 * A person following a link can log in and try again. A program – an updater downloading a zip with a
+	 * key in the URL, say – would save the login page as the file, and needs the 403.
+	 *
+	 * @param string $file The requested file, relative to the private uploads directory.
+	 */
+	protected function should_redirect_to_login( string $file ): bool {
+
+		/**
+		 * Filter whether a refused, logged-out request is redirected to the login screen.
+		 *
+		 * @param bool   $redirect_to_login Default true. False answers with a 403.
+		 * @param string $plugin_slug       The plugin slug of this private uploads instance.
+		 * @param string $post_type_name    The post type name of this private uploads instance.
+		 * @param string $file              The requested filename.
+		 */
+		return (bool) apply_filters(
+			'bh_wp_private_uploads_redirect_to_login',
+			true,
+			$this->settings->get_plugin_slug(),
+			$this->settings->get_post_type_name(),
+			$file
 		);
 	}
 
