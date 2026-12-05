@@ -752,7 +752,98 @@ class API implements API_Interface {
 			return null;
 		}
 
-		$url = $this->get_private_uploads_directory_url() . '/' . $file_to_probe;
+		$is_url_private_result = null;
+
+		foreach ( $this->get_urls_to_probe( $file_to_probe ) as $url ) {
+
+			$probe_result = $this->probe_is_url_private( $url );
+
+			// The request itself failed. For the directory's own URL that leaves nothing to report.
+			if ( null === $probe_result ) {
+				if ( null === $is_url_private_result ) {
+					return null;
+				}
+				continue;
+			}
+
+			$is_url_private_result ??= $probe_result;
+
+			// One readable URL is enough to make the directory public; report that one.
+			if ( ! $probe_result->is_private ) {
+				$is_url_private_result = $probe_result;
+				break;
+			}
+		}
+
+		if ( null === $is_url_private_result ) {
+			return null;
+		}
+
+		$url        = $is_url_private_result->url;
+		$is_private = $is_url_private_result->is_private;
+
+		$is_url_private_result_json = $this->encode_is_private_result( $is_url_private_result );
+
+		if ( null === $is_url_private_result_json ) {
+			$this->logger->error(
+				'Failed to encode the is-private check result for {url} as JSON; it was not saved.',
+				array( 'url' => $url )
+			);
+			return $is_url_private_result;
+		}
+
+		// Expiration slightly longer than cron schedule – i.e. the transient should always be present.
+		set_transient(
+			$this->get_is_private_transient_name(),
+			$is_url_private_result_json,
+			constant( 'HOUR_IN_SECONDS' ) + 60
+		);
+
+		$this->logger->debug(
+			'Saved the is-private check result for {url}: {is_private}, HTTP {http_response_code}.',
+			array(
+				'url'                => $url,
+				'is_private'         => $is_private ? 'private' : 'public',
+				'http_response_code' => $is_url_private_result->http_response_code,
+			)
+		);
+
+		return $is_url_private_result;
+	}
+
+	/**
+	 * The URLs to request to learn is the directory private: the file's own URL, and the same URL with the
+	 * directory's name in another case.
+	 *
+	 * On a case-insensitive filesystem (macOS, Windows) the webserver finds the file under either spelling, so
+	 * a rule which only matches the directory's name as it is written leaves the other spelling public.
+	 *
+	 * @param string $file_to_probe A file in the directory, relative to it.
+	 *
+	 * @return string[]
+	 */
+	protected function get_urls_to_probe( string $file_to_probe ): array {
+
+		$directory_url = $this->get_private_uploads_directory_url();
+		$subdirectory  = trim( $this->settings->get_uploads_subdirectory_name(), '/' );
+
+		$urls = array( $directory_url . '/' . $file_to_probe );
+
+		$other_case = strtoupper( $subdirectory ) === $subdirectory ? strtolower( $subdirectory ) : strtoupper( $subdirectory );
+
+		if ( '' !== $subdirectory && $other_case !== $subdirectory && str_ends_with( $directory_url, $subdirectory ) ) {
+			$urls[] = substr( $directory_url, 0, -strlen( $subdirectory ) ) . $other_case . '/' . $file_to_probe;
+		}
+
+		return $urls;
+	}
+
+	/**
+	 * Request a URL in the directory. Null when the request itself failed.
+	 *
+	 * @param string $url The URL of a file which should not be readable.
+	 */
+	protected function probe_is_url_private( string $url ): ?Is_Private_Result {
 
 		/**
 		 * Had tried zero redirections but hadn't worked well.
@@ -789,40 +880,12 @@ class API implements API_Interface {
 				true
 			);
 
-		$is_url_private_result = new Is_Private_Result(
+		return new Is_Private_Result(
 			$url,
 			$is_private,
 			(int) wp_remote_retrieve_response_code( $request_response ),
 			new DateTimeImmutable()
 		);
-
-		$is_url_private_result_json = $this->encode_is_private_result( $is_url_private_result );
-
-		if ( null === $is_url_private_result_json ) {
-			$this->logger->error(
-				'Failed to encode the is-private check result for {url} as JSON; it was not saved.',
-				array( 'url' => $url )
-			);
-			return $is_url_private_result;
-		}
-
-		// Expiration slightly longer than cron schedule – i.e. the transient should always be present.
-		set_transient(
-			$this->get_is_private_transient_name(),
-			$is_url_private_result_json,
-			constant( 'HOUR_IN_SECONDS' ) + 60
-		);
-
-		$this->logger->debug(
-			'Saved the is-private check result for {url}: {is_private}, HTTP {http_response_code}.',
-			array(
-				'url'                => $url,
-				'is_private'         => $is_private ? 'private' : 'public',
-				'http_response_code' => $is_url_private_result->http_response_code,
-			)
-		);
-
-		return $is_url_private_result;
 	}
 
 	/**
