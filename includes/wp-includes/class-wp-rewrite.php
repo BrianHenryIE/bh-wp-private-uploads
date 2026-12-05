@@ -52,7 +52,10 @@ class WP_Rewrite {
 
 		// TODO: Maybe this should be `.+` instead of `.*` – then it will only redirect for files and subfolders.
 		// i.e. admins get a ~"no such file" message when browsing to the folder rather than a file.
-		$regex = "{$relative_path}(.*)$";
+		// `(?i)`: match the path in any case. On a case-insensitive filesystem (macOS, Windows) the webserver
+		// finds `/UPLOADS-SUBDIR/file.zip` on disk, so a case-sensitive rule would let it serve the file itself.
+		// WordPress writes the rule as `RewriteRule ^(?i)…`, which Apache's PCRE accepts.
+		$regex = "(?i){$relative_path}(.*)$";
 		$query = sprintf(
 			'index.php?%s-private-uploads-file=$1',
 			str_underscores_to_hyphens( $this->settings->get_post_type_name() )

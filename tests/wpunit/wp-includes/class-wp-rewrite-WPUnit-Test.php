@@ -46,11 +46,44 @@ class WP_Rewrite_WPUnit_Test extends WPUnit_Testcase {
 
 		remove_filter( 'upload_dir', $relocate );
 
-		$expected_regex = "relocated-uploads-{$subdir}/{$subdir}/(.*)$";
+		$expected_regex = "(?i)relocated-uploads-{$subdir}/{$subdir}/(.*)$";
 		$expected_query = 'index.php?rewrite-test-private-uploads-file=$1';
 
 		$this->assertArrayHasKey( $expected_regex, $wp_rewrite->non_wp_rules );
 		$this->assertSame( $expected_query, $wp_rewrite->non_wp_rules[ $expected_regex ] );
+	}
+
+	/**
+	 * The rule matches the directory's URL in any case. On a case-insensitive filesystem the webserver finds
+	 * `/UPLOADS/SUBDIR/file` on disk, so a case-sensitive rule would leave it to serve the file to anyone.
+	 *
+	 * @covers ::register_rewrite_rule
+	 */
+	public function test_rewrite_rule_matches_the_path_in_any_case(): void {
+
+		$subdir = uniqid( 'casetest' );
+
+		$settings = $this->makeEmpty(
+			Private_Uploads_Settings_Interface::class,
+			array(
+				'get_post_type_name'            => 'rewrite_test',
+				'get_uploads_subdirectory_name' => $subdir,
+			)
+		);
+
+		/** @var \WP_Rewrite $wp_rewrite */
+		global $wp_rewrite;
+
+		( new WP_Rewrite( $settings, $this->logger ) )->register_rewrite_rule();
+
+		$regex = $this->get_expected_regex( $subdir );
+		$this->assertArrayHasKey( $regex, $wp_rewrite->non_wp_rules );
+
+		// As Apache applies it: WordPress writes `RewriteRule ^{regex}`, matched against the path without its leading slash.
+		$requested_path = strtoupper( ltrim( (string) wp_parse_url( wp_upload_dir()['baseurl'], PHP_URL_PATH ), '/' ) . "/{$subdir}/" ) . 'file.zip';
+
+		$this->assertSame( 1, preg_match( '#^' . $regex . '#', $requested_path, $matches ) );
+		$this->assertSame( 'file.zip', $matches[1] );
 	}
 
 	/**
@@ -68,7 +101,7 @@ class WP_Rewrite_WPUnit_Test extends WPUnit_Testcase {
 			$uploads_url_path = substr( $uploads_url_path, strlen( $home_url_path ) );
 		}
 
-		return trailingslashit( ltrim( $uploads_url_path, '/' ) ) . '(.*)$';
+		return '(?i)' . trailingslashit( ltrim( $uploads_url_path, '/' ) ) . '(.*)$';
 	}
 
 	/**
