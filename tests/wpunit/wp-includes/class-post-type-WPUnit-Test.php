@@ -73,6 +73,32 @@ class Post_Type_WPUnit_Test extends WPUnit_Testcase {
 	}
 
 	/**
+	 * When no REST base is configured the post type is not in the REST API at all: WordPress's own posts
+	 * controller would serve each private upload's title and URL to anyone, by id.
+	 *
+	 * @covers ::register_post_type
+	 */
+	public function test_post_type_without_rest_base_is_not_in_rest(): void {
+
+		$settings = $this->makeEmpty(
+			Private_Uploads_Settings_Interface::class,
+			array(
+				'get_plugin_slug'     => 'post-type-test-plugin',
+				'get_post_type_name'  => 'posttype_hidden',
+				'get_post_type_label' => 'Post Type Hidden',
+				'get_rest_base'       => null,
+			)
+		);
+
+		( new Post_Type( $settings ) )->register_post_type();
+
+		$post_type_object = get_post_type_object( 'posttype_hidden' );
+
+		$this->assertInstanceOf( \WP_Post_Type::class, $post_type_object );
+		$this->assertFalse( $post_type_object->show_in_rest );
+	}
+
+	/**
 	 * An empty post type name registers nothing.
 	 *
 	 * @covers ::register_post_type

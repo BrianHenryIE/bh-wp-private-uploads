@@ -64,12 +64,15 @@ class Post_Type {
 			'label'              => $this->settings->get_post_type_label(),
 			'show_ui'            => true,
 			'show_in_menu'       => false, // Should the admin menu Media submenu be displayed?
-			'show_in_rest'       => true,
+			// Without a REST base there is no controller checking who may read: WordPress's own would serve a
+			// post with the `inherit` status and no parent – every private upload – to anyone who asks by id.
+			'show_in_rest'       => false,
 			'_edit_link'         => "post.php?post=%d&post_type={$post_type_name}",
 			'dependencies'       => array( 'settings' => $this->settings ), // Arbitrary data accessible via post type object.
 		);
 
 		if ( ! is_null( $this->settings->get_rest_base() ) ) {
+			$post_type_config['show_in_rest']          = true;
 			$post_type_config['rest_namespace']        = $this->settings->get_plugin_slug() . '/v1';
 			$post_type_config['rest_base']             = $this->settings->get_rest_base();
 			$post_type_config['rest_controller_class'] = REST_Private_Uploads_Controller::class;
