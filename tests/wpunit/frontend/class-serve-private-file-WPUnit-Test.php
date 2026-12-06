@@ -2,7 +2,10 @@
 
 namespace BrianHenryIE\WP_Private_Uploads\Frontend;
 
+use BrianHenryIE\WP_Private_Uploads\API\API;
+use BrianHenryIE\WP_Private_Uploads\API\Private_File_Access;
 use BrianHenryIE\WP_Private_Uploads\Private_Uploads_Settings_Interface;
+use BrianHenryIE\WP_Private_Uploads\WP_Includes\Post_Type;
 use BrianHenryIE\WP_Private_Uploads\WPUnit_Testcase;
 
 /**
@@ -32,9 +35,13 @@ class Serve_Private_File_WPUnit_Test extends WPUnit_Testcase {
 			array(
 				'get_plugin_slug'               => 'serve-test-plugin',
 				'get_post_type_name'            => 'serve_test',
+				'get_post_type_label'           => 'Serve Test Uploads',
+				'get_rest_base'                 => null,
 				'get_uploads_subdirectory_name' => $subdir,
 			)
 		);
+
+		( new Post_Type( $settings ) )->register_post_type();
 
 		$upload   = wp_upload_dir();
 		$relative = '2026/07/' . $filename;
@@ -43,7 +50,7 @@ class Serve_Private_File_WPUnit_Test extends WPUnit_Testcase {
 		mkdir( dirname( $absolute ), 0777, true );
 		file_put_contents( $absolute, $contents );
 
-		$sut = new Serve_Private_File( $settings, $this->logger );
+		$sut = new Serve_Private_File( $settings, new Private_File_Access( new API( $settings, $this->logger ) ), $this->logger );
 
 		return array( $sut, $relative, $absolute );
 	}
@@ -656,5 +663,169 @@ class Serve_Private_File_WPUnit_Test extends WPUnit_Testcase {
 		$this->assertSame( 200, $response->status_code );
 		$this->assertSame( $link, $response->file_to_stream );
 		$this->assertFalse( $this->logger->hasWarningRecords() );
+	}
+
+	/**
+	 * Record the file written by {@see self::make_sut_with_file()} with a post of the private uploads post type.
+	 *
+	 * @param string $absolute       The absolute path of the file.
+	 * @param int    $post_author_id The owner's user id.
+	 */
+	protected function create_post_for_file( string $absolute, int $post_author_id ): int {
+
+		$post_id = wp_insert_post(
+			array(
+				'post_type'   => 'serve_test',
+				'post_status' => 'inherit',
+				'post_title'  => 'sample',
+				'post_author' => $post_author_id,
+			)
+		);
+		assert( $post_id > 0 );
+
+		// Relative to the uploads directory, i.e. `{private-subdirectory}/2026/07/sample.txt`.
+		update_post_meta( $post_id, '_wp_attached_file', _wp_relative_upload_path( $absolute ) );
+
+		return $post_id;
+	}
+
+	/**
+	 * The user recorded as the file's owner is served it, with no filter added.
+	 *
+	 * @covers ::get_response_for_request
+	 */
+	public function test_owner_is_served_the_file(): void {
+
+		list( $sut, $file, $absolute ) = $this->make_sut_with_file();
+
+		$owner_id = wp_create_user( uniqid( 'owner' ), wp_generate_password(), uniqid( 'owner' ) . '@example.org' );
+		assert( is_int( $owner_id ) );
+
+		$this->create_post_for_file( $absolute, $owner_id );
+
+		wp_set_current_user( $owner_id );
+
+		$response = $this->get_response( $sut, $file );
+
+		$this->assertSame( 200, $response->status_code );
+		$this->assertSame( $absolute, $response->file_to_stream );
+	}
+
+	/**
+	 * @covers ::get_response_for_request
+	 */
+	public function test_refused_request_is_logged_with_the_user_and_file(): void {
+
+		list( $sut, $file, $absolute ) = $this->make_sut_with_file();
+
+		$this->create_post_for_file( $absolute, 1 );
+
+		$subscriber_id = wp_create_user( uniqid( 'subscriber' ), wp_generate_password(), uniqid( 'subscriber' ) . '@example.org' );
+		assert( is_int( $subscriber_id ) );
+		wp_set_current_user( $subscriber_id );
+
+		$response = $this->get_response( $sut, $file );
+
+		$this->assertSame( 403, $response->status_code );
+
+		$this->assertTrue( $this->logger->hasInfoThatContains( 'Refused' ) );
+
+		$info_records = array_values(
+			array_filter(
+				$this->logger->records,
+				fn( array $record ): bool => 'info' === $record['level']
+			)
+		);
+
+		$this->assertSame( $subscriber_id, $info_records[0]['context']['user_id'] );
+		$this->assertSame( $file, $info_records[0]['context']['file'] );
+		$this->assertSame( 'denied', $info_records[0]['context']['reason'] );
+		// Never the server's filesystem path.
+		$this->assertStringNotContainsString( $absolute, (string) wp_json_encode( $info_records[0] ) );
+	}
+
+	/**
+	 * The filter is passed the post recording the file, so a consumer can decide on the specific object.
+	 *
+	 * @covers ::get_response_for_request
+	 */
+	public function test_allow_filter_is_passed_the_post(): void {
+
+		list( $sut, $file, $absolute ) = $this->make_sut_with_file();
+
+		$post_id = $this->create_post_for_file( $absolute, 1 );
+
+		$subscriber_id = wp_create_user( uniqid( 'subscriber' ), wp_generate_password(), uniqid( 'subscriber' ) . '@example.org' );
+		assert( is_int( $subscriber_id ) );
+		wp_set_current_user( $subscriber_id );
+
+		$filter_args = array();
+		$allow       = function ( bool $should_serve_file, string $plugin_slug, string $post_type_name, string $filename, ?\WP_Post $post ) use ( &$filter_args ): bool {
+			$filter_args = func_get_args();
+			return true;
+		};
+
+		add_filter( 'bh_wp_private_uploads_allow', $allow, 10, 5 );
+
+		$response = $this->get_response( $sut, $file );
+
+		remove_filter( 'bh_wp_private_uploads_allow', $allow, 10 );
+
+		$this->assertSame( 200, $response->status_code );
+		$this->assertFalse( $filter_args[0] );
+		$this->assertInstanceOf( \WP_Post::class, $filter_args[4] );
+		$this->assertSame( $post_id, $filter_args[4]->ID );
+	}
+
+	/**
+	 * A file with no post: the filter is passed null.
+	 *
+	 * @covers ::get_response_for_request
+	 */
+	public function test_allow_filter_is_passed_null_when_the_file_has_no_post(): void {
+
+		list( $sut, $file ) = $this->make_sut_with_file();
+
+		wp_set_current_user( 1 );
+
+		$filter_args = array();
+		$record_args = function ( bool $should_serve_file, string $plugin_slug, string $post_type_name, string $filename, ?\WP_Post $post ) use ( &$filter_args ): bool {
+			$filter_args = func_get_args();
+			return $should_serve_file;
+		};
+
+		add_filter( 'bh_wp_private_uploads_allow', $record_args, 10, 5 );
+
+		$this->get_response( $sut, $file );
+
+		remove_filter( 'bh_wp_private_uploads_allow', $record_args, 10 );
+
+		$this->assertCount( 5, $filter_args );
+		$this->assertNull( $filter_args[4] );
+	}
+
+	/**
+	 * The filter keeps the final say: it can refuse a file the default policy allows.
+	 *
+	 * @covers ::get_response_for_request
+	 */
+	public function test_allow_filter_can_refuse_the_owner(): void {
+
+		list( $sut, $file, $absolute ) = $this->make_sut_with_file();
+
+		$owner_id = wp_create_user( uniqid( 'owner' ), wp_generate_password(), uniqid( 'owner' ) . '@example.org' );
+		assert( is_int( $owner_id ) );
+
+		$this->create_post_for_file( $absolute, $owner_id );
+
+		wp_set_current_user( $owner_id );
+
+		add_filter( 'bh_wp_private_uploads_allow', '__return_false' );
+
+		$response = $this->get_response( $sut, $file );
+
+		remove_filter( 'bh_wp_private_uploads_allow', '__return_false' );
+
+		$this->assertSame( 403, $response->status_code );
 	}
 }

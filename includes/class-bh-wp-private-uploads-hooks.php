@@ -12,6 +12,7 @@ use BrianHenryIE\WP_Private_Uploads\Admin\Admin_Menu;
 use BrianHenryIE\WP_Private_Uploads\Admin\Admin_Meta_Boxes;
 use BrianHenryIE\WP_Private_Uploads\Admin\Admin_Notices;
 use BrianHenryIE\WP_Private_Uploads\API\Media_Request;
+use BrianHenryIE\WP_Private_Uploads\API\Private_File_Access;
 use BrianHenryIE\WP_Private_Uploads\Frontend\Serve_Private_File;
 use BrianHenryIE\WP_Private_Uploads\WP_Includes\CLI;
 use BrianHenryIE\WP_Private_Uploads\WP_Includes\Cron;
@@ -119,7 +120,9 @@ class BH_WP_Private_Uploads_Hooks {
 	 */
 	protected function define_frontend_hooks(): void {
 
-		$serve_private_file = new Serve_Private_File( $this->settings, $this->logger );
+		$private_file_access = new Private_File_Access( $this->api );
+
+		$serve_private_file = new Serve_Private_File( $this->settings, $private_file_access, $this->logger );
 
 		add_action( 'init', array( $serve_private_file, 'init' ) );
 	}

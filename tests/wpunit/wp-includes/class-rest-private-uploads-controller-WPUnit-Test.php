@@ -1052,4 +1052,41 @@ class REST_Private_Uploads_Controller_WPUnit_Test extends WPUnit_Testcase {
 		$this->assertNotContains( $unowned_id, $listed_ids );
 		$this->assertSame( 1, $response->get_headers()['X-WP-Total'] );
 	}
+
+	/**
+	 * The post created for a REST upload is the one `Serve_Private_File` finds for the file's URL path.
+	 *
+	 * @covers ::create_item
+	 * @covers \BrianHenryIE\WP_Private_Uploads\API\API::get_posts_for_file
+	 */
+	public function test_created_post_is_found_for_its_file(): void {
+
+		$subdir = uniqid( 'restpostsforfile' );
+		$config = $this->register_rest_post_type( $subdir );
+
+		wp_set_current_user( 1 );
+
+		$request  = $this->make_upload_request( "/{$config['namespace']}/{$config['rest_base']}" );
+		$response = rest_get_server()->dispatch( $request );
+
+		$this->assertSame( 201, $response->get_status() );
+
+		$data = $response->get_data();
+		$this->assertIsArray( $data );
+		$post_id = $data['id'];
+		$this->assertIsInt( $post_id );
+
+		$attached_path = (string) get_attached_file( $post_id );
+
+		$path_in_private_uploads = substr( $attached_path, (int) strpos( $attached_path, "/{$subdir}/" ) + strlen( "/{$subdir}/" ) );
+
+		$api   = new \BrianHenryIE\WP_Private_Uploads\API\API( $config['settings'], $this->logger );
+		$posts = $api->get_posts_for_file( $path_in_private_uploads );
+
+		if ( file_exists( $attached_path ) ) {
+			unlink( $attached_path );
+		}
+
+		$this->assertSame( array( $post_id ), wp_list_pluck( $posts, 'ID' ) );
+	}
 }

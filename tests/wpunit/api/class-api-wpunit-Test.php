@@ -1213,4 +1213,81 @@ class API_WPUnit_Test extends WPUnit_Testcase {
 		$this->assertFalse( get_transient( $transient_name ) );
 		$this->assertNotFalse( wp_next_scheduled( 'legacy_transient_test_private_uploads_check_url_legacy_transient_test' ) );
 	}
+
+	/**
+	 * `create_post_for_file()` runs after the `upload_dir` filter is removed, so `_wp_attached_file` is
+	 * relative to the uploads directory: `{private-subdirectory}/yyyy/mm/sample.pdf`.
+	 *
+	 * @covers ::get_posts_for_file
+	 */
+	public function test_get_posts_for_file_finds_post_created_by_api(): void {
+
+		$api = $this->get_api_with_post_type( uniqid( 'postsforfileapi' ) );
+
+		wp_set_current_user( 1 );
+
+		$result = $api->move_file_to_private_uploads_and_create_post(
+			tmp_file: $this->copy_fixture_to_tmp_file( 'sample.pdf' ),
+			filename: 'sample.pdf',
+		);
+
+		$yyyymm = ( new \DateTimeImmutable() )->format( 'Y/m' );
+
+		$posts = $api->get_posts_for_file( "{$yyyymm}/sample.pdf" );
+
+		$this->assertSame( array( $result->post_id ), wp_list_pluck( $posts, 'ID' ) );
+		$this->assertContainsOnlyInstancesOf( \WP_Post::class, $posts );
+
+		$this->assertSame( array(), $api->get_posts_for_file( "{$yyyymm}/another.pdf" ) );
+	}
+
+	/**
+	 * Uploads through REST and the media library save `_wp_attached_file` while the `upload_dir` filter is
+	 * active, so it is relative to the private uploads directory: `yyyy/mm/sample.pdf`.
+	 *
+	 * Posts of other types with the same value are not this instance's files.
+	 *
+	 * @covers ::get_posts_for_file
+	 */
+	public function test_get_posts_for_file_matches_only_this_post_type(): void {
+
+		$api = $this->get_api_with_post_type( uniqid( 'postsforfiletype' ) );
+
+		$insert_post_for_file = function ( string $post_type ): int {
+			$post_id = wp_insert_post(
+				array(
+					'post_type'   => $post_type,
+					'post_status' => 'inherit',
+					'post_title'  => 'doc',
+				)
+			);
+			assert( $post_id > 0 );
+			update_post_meta( $post_id, '_wp_attached_file', '2026/10/doc.pdf' );
+			return $post_id;
+		};
+
+		$private_upload_post_id = $insert_post_for_file( 'api_test_private' );
+		$insert_post_for_file( 'attachment' );
+		$insert_post_for_file( 'another_private' );
+
+		$posts = $api->get_posts_for_file( '2026/10/doc.pdf' );
+
+		$this->assertSame( array( $private_upload_post_id ), wp_list_pluck( $posts, 'ID' ) );
+
+		// A leading slash is the same file.
+		$this->assertSame( array( $private_upload_post_id ), wp_list_pluck( $api->get_posts_for_file( '/2026/10/doc.pdf' ), 'ID' ) );
+	}
+
+	/**
+	 * A request for the directory itself has no file.
+	 *
+	 * @covers ::get_posts_for_file
+	 */
+	public function test_get_posts_for_file_empty_path(): void {
+
+		$api = $this->get_api_with_post_type( uniqid( 'postsforfileempty' ) );
+
+		$this->assertSame( array(), $api->get_posts_for_file( '' ) );
+		$this->assertSame( array(), $api->get_posts_for_file( '/' ) );
+	}
 }

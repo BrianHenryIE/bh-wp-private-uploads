@@ -16,6 +16,7 @@ use BrianHenryIE\WP_Private_Uploads\API\Is_Private_Result;
 use BrianHenryIE\WP_Private_Uploads\API\Private_Uploads_Exception;
 use BrianHenryIE\WP_Private_Uploads\API\Status_Result;
 use DateTimeInterface;
+use WP_Post;
 
 interface API_Interface {
 
@@ -70,6 +71,18 @@ interface API_Interface {
 	 * @throws Private_Uploads_Exception When the `bh_wp_private_uploads_can_upload` filter returns false|file exists failure|post creation failure.
 	 */
 	public function move_file_to_private_uploads_and_create_post( string $tmp_file, string $filename, ?int $post_author_id = null, ?int $post_parent_id = null, ?DateTimeInterface $datetime = null, ?int $filesize = null ): File_Upload_With_Post_Result;
+
+	/**
+	 * Find the posts of the instance's post type that record a file in the private uploads directory.
+	 *
+	 * Normally one, or none for a file saved without a post. E.g. to decide on the file's owner
+	 * (`post_author`) or parent post in a `bh_wp_private_uploads_allow` filter.
+	 *
+	 * @param string $relative_file_path The file's path relative to the private uploads directory, e.g. `2026/10/doc.pdf`.
+	 *
+	 * @return WP_Post[] Oldest first.
+	 */
+	public function get_posts_for_file( string $relative_file_path ): array;
 
 	/**
 	 * Run a HTTP request against the private uploads folder to determine is it publicly accessible.
