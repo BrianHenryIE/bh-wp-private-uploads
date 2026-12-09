@@ -2,6 +2,7 @@
 
 namespace BrianHenryIE\WP_Private_Uploads\Frontend;
 
+use BrianHenryIE\WP_Private_Uploads\API\Private_File_Access;
 use BrianHenryIE\WP_Private_Uploads\Private_Uploads_Settings_Interface;
 use BrianHenryIE\WP_Private_Uploads\Unit_Testcase;
 use WP_Mock;
@@ -13,7 +14,9 @@ class Serve_Private_File_Unit_Test extends Unit_Testcase {
 
 	protected function make_sut(): Serve_Private_File {
 		$settings = $this->makeEmpty( Private_Uploads_Settings_Interface::class );
-		return new Serve_Private_File( $settings, $this->logger );
+		/** @var Private_File_Access&\Mockery\MockInterface $private_file_access */
+		$private_file_access = \Mockery::mock( Private_File_Access::class );
+		return new Serve_Private_File( $settings, $private_file_access, $this->logger );
 	}
 
 	/**

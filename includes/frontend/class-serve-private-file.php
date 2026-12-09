@@ -13,6 +13,7 @@
 
 namespace BrianHenryIE\WP_Private_Uploads\Frontend;
 
+use BrianHenryIE\WP_Private_Uploads\API\Private_File_Access;
 use BrianHenryIE\WP_Private_Uploads\Private_Uploads_Settings_Interface;
 use BrianHenryIE\WP_Private_Uploads\WP_Includes\WP_Rewrite;
 use DateTimeImmutable;
@@ -31,10 +32,12 @@ class Serve_Private_File {
 	 * Constructor.
 	 *
 	 * @param Private_Uploads_Settings_Interface $settings Mostly for the post type name.
+	 * @param Private_File_Access                $private_file_access The default policy for who may download a file.
 	 * @param LoggerInterface                    $logger PSR logger.
 	 */
 	public function __construct(
 		protected Private_Uploads_Settings_Interface $settings,
+		protected Private_File_Access $private_file_access,
 		LoggerInterface $logger
 	) {
 		$this->setLogger( $logger );
@@ -138,30 +141,35 @@ class Serve_Private_File {
 	 */
 	protected function get_response_for_request( string $file ): Private_File_Response {
 
+		// The path such as 'foo/bar/abc.jpg', with each segment sanitized and no leading or trailing separators.
+		$sanitized_file = trim( $this->sanitize_filepath( $file ), '/' );
+
 		/**
-		 * Determine should the file be served. Default yes to users who can `manage_options`.
+		 * Determine should the file be served. Default yes to users who can `manage_options`, to the file's
+		 * owner, and to users who can read the non-public post the file is attached to.
 		 *
-		 * `manage_options` is a capability (unlike the `administrator` role name), so it also matches
-		 * multisite super admins who have no explicit role on the site.
+		 * @see Private_File_Access::get_access_for_current_user()
 		 */
-		$should_serve_file = current_user_can( 'manage_options' );
+		$default_access = $this->private_file_access->get_access_for_current_user( $sanitized_file );
 
 		/**
 		 * Allow filtering for other users.
 		 *
 		 * @hooked "bh_wp_private_uploads_allow"
 		 *
-		 * @param bool   $should_serve_file
-		 * @param string $plugin_slug    The plugin slug of this private uploads instance.
-		 * @param string $post_type_name The post type name of this private uploads instance.
-		 * @param string $file           The requested filename.
+		 * @param bool      $should_serve_file
+		 * @param string    $plugin_slug    The plugin slug of this private uploads instance.
+		 * @param string    $post_type_name The post type name of this private uploads instance.
+		 * @param string    $file           The requested filename.
+		 * @param ?\WP_Post $post           The post recording the file – for its `post_author` and `post_parent` – or null when there is none.
 		 */
 		$should_serve_file = apply_filters(
 			'bh_wp_private_uploads_allow',
-			$should_serve_file,
+			$default_access->is_allowed,
 			$this->settings->get_plugin_slug(),
 			$this->settings->get_post_type_name(),
-			$file
+			$file,
+			$default_access->post
 		);
 
 		/**
@@ -171,7 +179,7 @@ class Serve_Private_File {
 		 */
 		$should_serve_file = (bool) apply_filters_deprecated(
 			"bh_wp_private_uploads_{$this->settings->get_post_type_name()}_allow",
-			array( $should_serve_file, $file ),
+			array( $should_serve_file, $file, $default_access->post ),
 			'0.4.0',
 			'bh_wp_private_uploads_allow'
 		);
@@ -181,13 +189,19 @@ class Serve_Private_File {
 			if ( ! is_user_logged_in() && $this->should_redirect_to_login( $file ) ) {
 				return new Private_File_Response( status_code: 302, redirect_to_login: true );
 			}
-			// TODO: debug log the user.
+			$this->logger->info(
+				'Refused user {user_id} the private file {file}: {reason}.',
+				array(
+					'user_id' => get_current_user_id(),
+					'file'    => $sanitized_file,
+					// When the default policy allowed the file, it was a filter that refused it.
+					'reason'  => $default_access->is_allowed ? 'filter' : $default_access->reason,
+				)
+			);
 			return new Private_File_Response( status_code: 403 );
 		}
 
-		// Check the input: $file is a path such as 'foo/bar/abc.jpg'
-		// And strip any leading and trailing separators.
-		$file = trim( $this->sanitize_filepath( $file ), '/' );
+		$file = $sanitized_file;
 
 		$upload = wp_upload_dir();
 

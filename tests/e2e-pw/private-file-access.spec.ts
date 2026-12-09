@@ -190,3 +190,246 @@ test( 'a logged-in subscriber cannot download a private file', async ( {
 
 	await subscriberContext.close();
 } );
+
+/**
+ * The default access policy: a file's owner, and readers of its non-public parent post, can download it.
+ *
+ * Everything is arranged over REST; the only thing under test is the response to a request for the file's URL.
+ */
+
+const PRIVATE_UPLOADS_REST_PATH =
+	'/bh-wp-private-uploads-development-plugin/v1/test-plugin-private';
+
+type TestUser = { id: number; username: string; password: string };
+
+async function createSubscriber( requestUtils ): Promise< TestUser > {
+	const username = `subscriber-${ Date.now() }-${ Math.random()
+		.toString( 36 )
+		.slice( 2, 8 ) }`;
+	const password = 'subscriber-password';
+
+	const user = await requestUtils.rest( {
+		method: 'POST',
+		path: '/wp/v2/users',
+		data: {
+			username,
+			password,
+			email: `${ username }@example.org`,
+			roles: [ 'subscriber' ],
+		},
+	} );
+
+	return { id: user.id, username, password };
+}
+
+/**
+ * Upload a PDF to the development plugin's private uploads, recorded with a post.
+ */
+async function uploadPrivateFileViaRest(
+	requestUtils,
+	params: { post_author?: number; post_parent?: number }
+): Promise< { id: number; url: string } > {
+	const filename = `private-e2e-${ Date.now() }-${ Math.random()
+		.toString( 36 )
+		.slice( 2, 8 ) }.pdf`;
+
+	const privateUpload = await requestUtils.rest( {
+		method: 'POST',
+		path: PRIVATE_UPLOADS_REST_PATH,
+		params,
+		headers: {
+			'Content-Type': 'application/pdf',
+			'Content-Disposition': `attachment; filename="${ filename }"`,
+		},
+		data: PDF_BYTES,
+	} );
+
+	const url = privateUpload.source_url || privateUpload.guid.rendered;
+
+	expect( url ).toContain( '/wp-content/uploads/private-media/' );
+
+	return { id: privateUpload.id, url };
+}
+
+/**
+ * A request context with the user's login cookies, without driving the login form.
+ *
+ * `storageState: undefined` discards the admin session the config would otherwise apply.
+ */
+async function newLoggedInRequestContext( baseURL: string, user: TestUser ) {
+	const userContext = await request.newContext( {
+		baseURL,
+		storageState: undefined,
+	} );
+
+	await userContext.post( '/wp-login.php', {
+		form: { log: user.username, pwd: user.password },
+	} );
+
+	const cookies = ( await userContext.storageState() ).cookies;
+	expect(
+		cookies.some( ( cookie ) =>
+			cookie.name.startsWith( 'wordpress_logged_in_' )
+		)
+	).toBe( true );
+
+	return userContext;
+}
+
+async function deleteUser( requestUtils, user: TestUser ): Promise< void > {
+	await requestUtils.rest( {
+		method: 'DELETE',
+		path: `/wp/v2/users/${ user.id }`,
+		params: { force: true, reassign: 1 },
+	} );
+}
+
+async function deletePrivateUpload( requestUtils, id: number ): Promise< void > {
+	await requestUtils.rest( {
+		method: 'DELETE',
+		path: `${ PRIVATE_UPLOADS_REST_PATH }/${ id }`,
+		params: { force: true },
+	} );
+}
+
+test( 'the owner of a private file can download it and another subscriber cannot', async ( {
+	requestUtils,
+	baseURL,
+} ) => {
+	const owner = await createSubscriber( requestUtils );
+	const otherSubscriber = await createSubscriber( requestUtils );
+
+	const privateUpload = await uploadPrivateFileViaRest( requestUtils, {
+		post_author: owner.id,
+	} );
+
+	const ownerContext = await newLoggedInRequestContext( baseURL, owner );
+	const otherContext = await newLoggedInRequestContext(
+		baseURL,
+		otherSubscriber
+	);
+
+	try {
+		const ownerResponse = await ownerContext.get( privateUpload.url );
+
+		expect( ownerResponse.status() ).toBe( 200 );
+		expect( ( await ownerResponse.body() ).toString( 'latin1' ) ).toContain(
+			'%PDF'
+		);
+
+		const otherResponse = await otherContext.get( privateUpload.url );
+
+		expect( otherResponse.status() ).toBe( 403 );
+		expect(
+			( await otherResponse.body() ).toString( 'latin1' )
+		).not.toContain( '%PDF' );
+	} finally {
+		await ownerContext.dispose();
+		await otherContext.dispose();
+		await deletePrivateUpload( requestUtils, privateUpload.id );
+		await deleteUser( requestUtils, owner );
+		await deleteUser( requestUtils, otherSubscriber );
+	}
+} );
+
+test( 'a user who can read the private post a file is attached to can download it', async ( {
+	requestUtils,
+	baseURL,
+} ) => {
+	const parentAuthor = await createSubscriber( requestUtils );
+	const otherSubscriber = await createSubscriber( requestUtils );
+
+	// A private post is readable by its author, and not by other subscribers.
+	const privateParent = await requestUtils.rest( {
+		method: 'POST',
+		path: '/wp/v2/posts',
+		data: {
+			title: `E2E private parent ${ Date.now() }`,
+			status: 'private',
+			author: parentAuthor.id,
+		},
+	} );
+
+	// No owner: access can only come from the parent.
+	const privateUpload = await uploadPrivateFileViaRest( requestUtils, {
+		post_parent: privateParent.id,
+	} );
+
+	const parentAuthorContext = await newLoggedInRequestContext(
+		baseURL,
+		parentAuthor
+	);
+	const otherContext = await newLoggedInRequestContext(
+		baseURL,
+		otherSubscriber
+	);
+
+	try {
+		const parentAuthorResponse = await parentAuthorContext.get(
+			privateUpload.url
+		);
+
+		expect( parentAuthorResponse.status() ).toBe( 200 );
+		expect(
+			( await parentAuthorResponse.body() ).toString( 'latin1' )
+		).toContain( '%PDF' );
+
+		const otherResponse = await otherContext.get( privateUpload.url );
+
+		expect( otherResponse.status() ).toBe( 403 );
+	} finally {
+		await parentAuthorContext.dispose();
+		await otherContext.dispose();
+		await deletePrivateUpload( requestUtils, privateUpload.id );
+		await requestUtils.rest( {
+			method: 'DELETE',
+			path: `/wp/v2/posts/${ privateParent.id }`,
+			params: { force: true },
+		} );
+		await deleteUser( requestUtils, parentAuthor );
+		await deleteUser( requestUtils, otherSubscriber );
+	}
+} );
+
+test( 'a published parent post does not let a subscriber download the file', async ( {
+	requestUtils,
+	baseURL,
+} ) => {
+	const subscriber = await createSubscriber( requestUtils );
+
+	const publishedParent = await requestUtils.rest( {
+		method: 'POST',
+		path: '/wp/v2/posts',
+		data: {
+			title: `E2E published parent ${ Date.now() }`,
+			status: 'publish',
+		},
+	} );
+
+	const privateUpload = await uploadPrivateFileViaRest( requestUtils, {
+		post_parent: publishedParent.id,
+	} );
+
+	const subscriberContext = await newLoggedInRequestContext(
+		baseURL,
+		subscriber
+	);
+
+	try {
+		const response = await subscriberContext.get( privateUpload.url );
+
+		expect( response.status() ).toBe( 403 );
+		expect( ( await response.body() ).toString( 'latin1' ) ).not.toContain(
+			'%PDF'
+		);
+	} finally {
+		await subscriberContext.dispose();
+		await deletePrivateUpload( requestUtils, privateUpload.id );
+		await requestUtils.rest( {
+			method: 'DELETE',
+			path: `/wp/v2/posts/${ publishedParent.id }`,
+			params: { force: true },
+		} );
+		await deleteUser( requestUtils, subscriber );
+	}
+} );

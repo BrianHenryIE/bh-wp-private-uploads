@@ -20,6 +20,7 @@ use Psr\Log\LoggerAwareTrait;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
 use WP_HTTP_Requests_Response;
+use WP_Post;
 
 /**
  * @uses \BrianHenryIE\WP_Private_Uploads\Private_Uploads_Settings_Interface::get_uploads_subdirectory_name()
@@ -333,6 +334,58 @@ class API implements API_Interface {
 		wp_update_attachment_metadata( $post_id, wp_generate_attachment_metadata( $post_id, $upload->file ) );
 
 		return $post_id;
+	}
+
+	/**
+	 * Find the posts of the instance's post type that record a file in the private uploads directory.
+	 *
+	 * `_wp_attached_file` is saved relative to whatever `wp_upload_dir()` returned at the time:
+	 * - `yyyy/mm/doc.pdf` – REST and media library uploads, saved while the `upload_dir` filter is active;
+	 * - `{private-subdirectory}/yyyy/mm/doc.pdf` – {@see self::create_post_for_file()}, which runs after the
+	 *   filter is removed.
+	 *
+	 * @param string $relative_file_path The file's path relative to the private uploads directory, e.g. `2026/10/doc.pdf`.
+	 *
+	 * @return WP_Post[] Oldest first.
+	 */
+	public function get_posts_for_file( string $relative_file_path ): array {
+
+		$relative_file_path = trim( wp_normalize_path( $relative_file_path ), '/' );
+
+		if ( '' === $relative_file_path ) {
+			return array();
+		}
+
+		$uploads_subdirectory_name = trim( $this->settings->get_uploads_subdirectory_name(), '/' );
+
+		/**
+		 * `get_posts()` sets `suppress_filters`, so other plugins' `posts_*` SQL filters do not change which
+		 * posts are found.
+		 *
+		 * @var WP_Post[] $posts
+		 */
+		$posts = get_posts(
+			array(
+				'post_type'      => $this->settings->get_post_type_name(),
+				'post_status'    => 'inherit',
+				'posts_per_page' => 100,
+				'orderby'        => 'ID',
+				'order'          => 'ASC',
+				// phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query -- `_wp_attached_file` is the only record of which file a post is for; `meta_key` is indexed.
+				'meta_query'     => array(
+					array(
+						'key'     => '_wp_attached_file',
+						'value'   => array(
+							$relative_file_path,
+							"{$uploads_subdirectory_name}/{$relative_file_path}",
+						),
+						'compare' => 'IN',
+					),
+				),
+			)
+		);
+
+		return array_values( $posts );
 	}
 
 	/**

@@ -15,7 +15,7 @@ e.g.
 
 The main feature is that it regularly runs a HTTP request to confirm the directory is protected. If it's not, it displays an admin notice.
 
-Then, it allows admins to download all files from that directory and has a filter to allow other users to access the files.
+Then, it allows admins to download all files from that directory, lets a file's owner and the readers of its non-public parent post download that file, and has a filter to allow other users to access the files.
 
 It duplicates the Media/attachment UI, and metaboxes can be added to custom post types for uploading files.
 
@@ -25,7 +25,7 @@ NB: Expect breaking changes with every release until v1.0.0.
 
 If you decide to use this, I'm happy to jump on a call to talk about the direction of the library and how it can be improved.
 
-The main feature in-progress is to allow files to be tied to a specific user, and to allow broader permissions based on the parent post. Specifically to enable GDPR-compliant auto-deletion.
+Files can be tied to a specific user (the post's author), with broader permissions based on the parent post – see [Who can download a file](#who-can-download-a-file). The main feature in-progress is GDPR-compliant auto-deletion.
 
 ### Install
 
@@ -120,19 +120,34 @@ $result = $private_uploads->download_remote_file_to_private_uploads_and_create_p
 );
 ```
 
-By default, administrators can access the files via their URL. This can be widened to more users with the filter:
+### Who can download a file
+
+A request for a file's URL is answered by WordPress, which serves the file to:
+
+1. users with the `manage_options` capability (administrators) – every file;
+2. the file's owner – the `post_author` of the post recording the file;
+3. users who can read the post the file is attached to (its `post_parent`), when that post is **not public** – e.g. the author of a `private` post, or anyone with the capability to read it.
+
+Everyone else gets a 403, or is sent to log in when they are logged out.
+
+A parent post with a public status, such as a published post or page, does not grant access: every logged-in user can read it, so it says nothing about who the file is for. A file saved without a post (`move_file_to_private_uploads()`, the REST `/upload` route) has no owner or parent, so only administrators can download it.
+
+This can be widened, or narrowed, with the filter, which runs last and has the final say:
 
 ```php
 /**
  * Allow filtering for other users.
  *
- * @param bool $should_serve_file
- * @param string $plugin_slug
- * @param string $post_type_name
- * @param string $file
+ * @param bool     $should_serve_file The decision so far.
+ * @param string   $plugin_slug
+ * @param string   $post_type_name
+ * @param string   $file              The requested path, relative to the private uploads directory.
+ * @param ?WP_Post $post              The post recording the file, or null when there is none.
  */
-$should_serve_file = apply_filters( 'bh_wp_private_uploads_allow', $should_serve_file, $plugin_slug, $post_type_name, $file );
+$should_serve_file = apply_filters( 'bh_wp_private_uploads_allow', $should_serve_file, $plugin_slug, $post_type_name, $file, $post );
 ```
+
+Check the specific object – the post's owner or parent – not just a role, and return the value you were passed when the file is not yours to decide on.
 
 e.g. WooCommerce plugins probably always want shop-managers to be able to access files:
 
@@ -146,6 +161,21 @@ function add_shop_manager_to_allow( bool $should_serve_file, string $plugin_slug
 }
 ```
 
+WooCommerce does not use `read_post` for a customer's own order, so a file attached to an order is not served to the customer by default. WooCommerce's own check is the `view_order` capability:
+
+```php
+add_filter( 'bh_wp_private_uploads_allow', 'allow_customer_to_download_their_orders_files', 10, 5 );
+function allow_customer_to_download_their_orders_files( bool $should_serve_file, string $plugin_slug, string $post_type_name, string $file, ?WP_Post $post ): bool {
+	if ( 'my-plugin' !== $plugin_slug || is_null( $post ) || $post->post_parent <= 0 ) {
+		return $should_serve_file;
+	}
+	// `$post->post_parent` is the order id passed as `post_parent_id` when the file was saved.
+	return $should_serve_file || current_user_can( 'view_order', $post->post_parent );
+}
+```
+
+Elsewhere, `$private_uploads->get_posts_for_file( '2026/10/doc.pdf' )` returns the posts recording a file.
+
 ### Hooks
 
 Every hook is passed the `$plugin_slug` and `$post_type_name` of the instance it fired for as its first two arguments, immediately after the value being filtered (or first, for actions), so one callback can serve several instances (or ignore the ones it does not own). Remember WordPress passes only the first argument unless you declare the argument count in `add_filter()` / `add_action()`.
@@ -153,7 +183,7 @@ Every hook is passed the `$plugin_slug` and `$post_type_name` of the instance it
 | Hook | Type | Arguments |
 |---|---|---|
 | `bh_wp_private_uploads_can_upload` | filter | `$can_upload`, `$plugin_slug`, `$post_type_name`, `$tmp_file`, `$filename` |
-| `bh_wp_private_uploads_allow` | filter | `$should_serve_file`, `$plugin_slug`, `$post_type_name`, `$file` |
+| `bh_wp_private_uploads_allow` | filter | `$should_serve_file`, `$plugin_slug`, `$post_type_name`, `$file`, `$post` |
 | `bh_wp_private_uploads_cache_control_max_age` | filter | `$max_age_seconds`, `$plugin_slug`, `$post_type_name`, `$file` |
 | `bh_wp_private_uploads_redirect_to_login` | filter | `$redirect_to_login`, `$plugin_slug`, `$post_type_name`, `$file` |
 | `bh_wp_private_uploads_response_headers` | filter | `$headers`, `$plugin_slug`, `$post_type_name`, `$file` |
@@ -298,6 +328,6 @@ TODO:
 #### Permissions: 
 
 We already have registered a post type for registering the REST endpoint.
-For files that need to be tied to a specific user, make them the author of the post
-For broader permissions, use the parent of the post--- e.g. set the parent post to be the WooCommerce order and anyone who is allowed to view the order can view the file.
+~~For files that need to be tied to a specific user, make them the author of the post~~ Done: the post's author can download the file.
+~~For broader permissions, use the parent of the post~~ Done for non-public parent posts: anyone who can read the parent can download the file. For a WooCommerce order, see the `view_order` example in [Who can download a file](#who-can-download-a-file).
 Also ties into privacy (GDPR deletion etc.)
