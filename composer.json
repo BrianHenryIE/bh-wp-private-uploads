@@ -96,7 +96,7 @@
         "phpstan/extension-installer": "*",
         "phpunit/phpcov": "*",
         "rector/rector": "^2.9",
-        "szepeviktor/phpstan-wordpress": "^2.0.4",
+        "szepeviktor/phpstan-wordpress": "^2.0.5",
         "wordpress/wordpress": "7.1.0",
         "wp-cli/dist-archive-command": "dev-main#be62a96becee07a47613f64ad52657bfcb856663",
         "wp-cli/handbook": "dev-main#6b00d2d62b5f6be26789c674ab6f9bf7fa907300",
